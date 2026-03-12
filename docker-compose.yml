@@ -1,0 +1,183 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  freya-bridge:
+    container_name: freya-bridge
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /usr/src/app/src
+          ignore:
+            - node_modules/
+        - action: rebuild
+          path: package.json
+        - action: rebuild
+          path: .env
+    env_file:
+      - .env
+    ports:
+      - 3000:3000
+    depends_on:
+      postgres:
+        condition: service_started
+    networks:
+      default:
+        aliases:
+          - freya-bridge
+    healthcheck:
+      test:
+        ["CMD", "wget", "--spider", "http://freya-bridge:3000/v1/health-check"]
+      start_period: 2m
+      start_interval: 5s
+      interval: 1440m
+      timeout: 10s
+      retries: 3
+    logging: *default-logging
+
+  postgres:
+    container_name: postgres-freya-bridge
+    image: postgres:18.1-alpine3.23
+    restart: unless-stopped
+    env_file:
+      - path: ./docker/env/postgres.env
+        required: true
+    ports:
+      - 5432:5432
+    volumes:
+      - postgres-data-freya-bridge:/var/lib/postgresql/data
+    networks:
+      default:
+        aliases:
+          - postgres
+    logging: *default-logging
+
+  prometheus:
+    container_name: prometheus-freya-bridge
+    image: prom/prometheus:v3.9.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.external-url=http://localhost/prometheus-app
+      - --web.route-prefix=/
+    restart: unless-stopped
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data-freya-bridge:/prometheus
+    ports:
+      - 9090:9090
+    networks:
+      default:
+        aliases:
+          - prometheus
+    logging: *default-logging
+
+  loki:
+    container_name: loki-freya-bridge
+    image: grafana/loki:3.6
+    command: -config.file=/etc/loki/local-config.yml
+    restart: unless-stopped
+    volumes:
+      - ./docker/loki-config.yml:/etc/loki/local-config.yml:ro
+      - loki-data-freya-bridge:/loki
+    ports:
+      - 3100:3100
+    networks:
+      default:
+        aliases:
+          - loki-freya-bridge
+    logging: *default-logging
+
+  grafana:
+    container_name: grafana-freya-bridge
+    image: grafana/grafana-enterprise:12.3
+    restart: unless-stopped
+    env_file:
+      - path: ./docker/env/grafana.env
+        required: true
+    user: "0"
+    volumes:
+      - grafana-data-freya-bridge:/var/lib/grafana
+    ports:
+      - 3450:3450
+    networks:
+      default:
+        aliases:
+          - grafana
+    logging: *default-logging
+
+  node-exporter:
+    container_name: node-exporter-freya-bridge
+    image: prom/node-exporter:v1.10.2
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --collector.filesystem.ignored-mount-points
+      - ^/(sys|proc|dev|host|etc)($|/)
+    restart: unless-stopped
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    ports:
+      - 9100:9100
+    networks:
+      default:
+        aliases:
+          - node-exporter
+    logging: *default-logging
+
+  postgres-exporter:
+    container_name: postgres-exporter-freya-bridge
+    image: prometheuscommunity/postgres-exporter:v0.19.0
+    restart: unless-stopped
+    env_file:
+      - path: ./docker/env/postgres-exporter.env
+        required: true
+    ports:
+      - 9187:9187
+    depends_on:
+      - postgres
+    networks:
+      default:
+        aliases:
+          - postgres-exporter
+    logging: *default-logging
+
+  nginx:
+    container_name: nginx-freya-bridge
+    image: nginx:1.29-alpine3.22
+    restart: unless-stopped
+    volumes:
+      - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - 80:80
+    depends_on:
+      - freya-bridge
+      - grafana
+    networks:
+      default:
+        aliases:
+          - nginx
+    logging: *default-logging
+
+networks:
+  default:
+
+volumes:
+  postgres-data-freya-bridge:
+    driver: local
+  prometheus-data-freya-bridge:
+    driver: local
+  loki-data-freya-bridge:
+    driver: local
+  grafana-data-freya-bridge:
+    driver: local
